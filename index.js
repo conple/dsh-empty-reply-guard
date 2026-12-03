@@ -250,6 +250,13 @@ export function apply(ctx, config) {
   }
   if (!cfg.enabled) return
 
+  record(cfg, {
+    event: 'armed',
+    maxRetries: cfg.maxRetries,
+    minReasoningChars: cfg.minReasoningChars,
+    logFile: cfg.logFile || null,
+  })
+
   ctx.inject(['llm'], (scope) => {
     scope.on('llm/stream', (options, next) => guardStream(options, next, cfg, scope.llm))
   })
