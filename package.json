@@ -1,0 +1,38 @@
+{
+  "name": "dsh-empty-reply-guard",
+  "version": "0.1.0",
+  "description": "Retry a DeepSeek Harness model call that finishes with thinking but no visible reply, inside the llm/stream waterfall.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "icon": "icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node test/guard.test.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "llm",
+    "retry"
+  ],
+  "license": "MIT"
+}

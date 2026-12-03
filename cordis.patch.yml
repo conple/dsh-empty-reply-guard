@@ -1,0 +1,9 @@
+# Bundle patch: one Host row that hooks the `llm/stream` waterfall.
+- insert:
+    - id: empty-reply-guard
+      name: dsh-empty-reply-guard
+      config:
+        enabled: true
+        maxRetries: 2
+        minReasoningChars: 32
+        logFile: auto

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Empty reply retry",
+    "description": "Detects a model call that ends with reasoning but no visible reply, then re-issues the same request up to two times inside the same turn. Normal streaming is untouched; each retry is logged as one JSON line."
+  }
+}
