@@ -14,7 +14,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 - 用一个以请求对象为键的 `WeakMap` 记住剩余重发次数，递归深度因此被限制在 `maxRetries` 以内，也避免了自己拦截到自己造成无限递归。
 - 重发产生的 chunk 会带索引偏移，避免和上一次的 block 索引撞车。
 - 插件每次加载成功会先往日志写一行 `{"event":"armed",...}`，用来确认它真的挂上了（不用等空回复）。
-- **思考打转**：除了「结束后判空」，插件还在流式过程中盯着 reasoning。如果最近 `loopWindowChars` 个字符里，某一行重复出现 ≥ `loopMinRepeat` 次、且重复行占全部非空行的 ≥ 50%（典型样子是 `write. ]` / `做。` / `好。` / `查。` 来回滚），就判定为打转：**立刻切掉这条流，再用同一条请求重新发起一次**（`{"event":"loop-cut",...}`）。只在还没有可见正文、也没有工具调用时动手，次数由 `maxLoopCuts` 限制。
+- **思考打转**：除了「结束后判空」，插件还在流式过程中盯着 reasoning。如果最近 `loopWindowChars` 个字符里，某一行重复出现 ≥ `loopMinRepeat` 次、且重复行占全部非空行的比例 ≥ `loopRepeatRatio`（默认 **10%**，可自己调），就判定为打转：**立刻切掉这条流，再用同一条请求重新发起一次**（`{"event":"loop-cut",...}`）。只在还没有可见正文、也没有工具调用时动手，次数由 `maxLoopCuts` 限制。默认值偏向「宁可早切」；想保守一点就把 `loopRepeatRatio` 往上调（0.5 相当于旧版行为），或直接 `loopGuard: false` 关掉。
 
 ## 配置
 
@@ -28,6 +28,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `loopWindowChars` | `1200` | 判打转时回看的 reasoning 字符数（200–20000） |
 | `loopMinLines` | `8` | 窗口内非空行少于此数不判打转 |
 | `loopMinRepeat` | `5` | 某一行至少重复这么多次才算 |
+| `loopRepeatRatio` | `0.1` | 重复行占窗口内非空行的最低比例（0.01–1；`0.1` = 10%） |
 | `maxLoopCuts` | `1` | 每次调用最多切几次（0–3） |
 | `testForceEmptyAttempts` | `0` | **仅测试用**：假装前 N 次是空的 |
 

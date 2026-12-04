@@ -47,6 +47,8 @@ export const DEFAULTS = Object.freeze({
   loopMinLines: 8,
   /** A single line must appear at least this many times inside the window. */
   loopMinRepeat: 5,
+  /** Duplicate lines must make up at least this share of the window's lines (0.1 = 10%). */
+  loopRepeatRatio: 0.1,
   /** Mid-stream cuts allowed per model call. Clamped to 0..3. */
   maxLoopCuts: 1,
   /** Test-only: pretend the first N attempts were empty even when they were not. */
@@ -65,9 +67,10 @@ const attemptCount = new WeakMap()
  * repeating a handful of short lines ("write. ]" / "做。" / "好。" ...).
  *
  * A loop is reported when, inside the trailing window, (a) one line occurs at
- * least `loopMinRepeat` times AND (b) at least half of all non-empty lines are
- * duplicates. Real prose — even when it repeats a word or two — keeps a high
- * distinct-line ratio, so it stays well below that bar.
+ * least `loopMinRepeat` times AND (b) duplicate lines make up at least
+ * `loopRepeatRatio` of all non-empty lines (default 10%). Real prose — even when
+ * it repeats a word or two — rarely repeats a whole line five times in ~1200
+ * characters, so it stays below that bar.
  *
  * @param {string} text accumulated reasoning text
  * @param {typeof DEFAULTS} cfg resolved configuration
@@ -83,7 +86,7 @@ export function detectRepeat(text, cfg) {
   for (const count of counts.values()) if (count > topLineCount) topLineCount = count
   const repeatedLines = lines.length - counts.size
   if (topLineCount < cfg.loopMinRepeat) return null
-  if (repeatedLines / lines.length < 0.5) return null
+  if (repeatedLines / lines.length < cfg.loopRepeatRatio) return null
   return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount }
 }
 
@@ -316,6 +319,12 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.floor(parsed)))
 }
 
+function clampRatio(value, fallback) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(1, Math.max(0.01, parsed))
+}
+
 function resolveLogFile(value) {
   if (typeof value !== 'string' || value === '') return ''
   if (value !== 'auto') return value
@@ -341,6 +350,7 @@ export function apply(ctx, config) {
     loopWindowChars: clampInt(merged.loopWindowChars, DEFAULTS.loopWindowChars, 200, 20000),
     loopMinLines: clampInt(merged.loopMinLines, DEFAULTS.loopMinLines, 3, 200),
     loopMinRepeat: clampInt(merged.loopMinRepeat, DEFAULTS.loopMinRepeat, 2, 100),
+    loopRepeatRatio: clampRatio(merged.loopRepeatRatio, DEFAULTS.loopRepeatRatio),
     maxLoopCuts: clampInt(merged.maxLoopCuts, DEFAULTS.maxLoopCuts, 0, 3),
   }
   if (!cfg.enabled) return
@@ -350,6 +360,7 @@ export function apply(ctx, config) {
     maxRetries: cfg.maxRetries,
     minReasoningChars: cfg.minReasoningChars,
     loopGuard: cfg.loopGuard,
+    loopRepeatRatio: cfg.loopRepeatRatio,
     maxLoopCuts: cfg.maxLoopCuts,
     logFile: cfg.logFile || null,
   })
