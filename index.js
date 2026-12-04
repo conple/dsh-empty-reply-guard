@@ -39,14 +39,53 @@ export const DEFAULTS = Object.freeze({
   minReasoningChars: 32,
   /** Append one JSON line per decision to this file when non-empty; `auto` = $DSH_HOME/empty-reply-guard.jsonl. */
   logFile: 'auto',
+  /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
+  loopGuard: true,
+  /** How many trailing reasoning characters the repeat detector looks at. */
+  loopWindowChars: 1200,
+  /** Fewer non-empty lines than this inside the window can never count as a loop. */
+  loopMinLines: 8,
+  /** A single line must appear at least this many times inside the window. */
+  loopMinRepeat: 5,
+  /** Mid-stream cuts allowed per model call. Clamped to 0..3. */
+  maxLoopCuts: 1,
   /** Test-only: pretend the first N attempts were empty even when they were not. */
   testForceEmptyAttempts: 0,
 })
 
 /** Remaining retry budget for one in-flight request object. */
 const retryBudget = new WeakMap()
+/** Remaining mid-stream loop cuts for one in-flight request object. */
+const loopBudget = new WeakMap()
 /** Attempts already seen for one in-flight request object. */
 const attemptCount = new WeakMap()
+
+/**
+ * Spot a thinking stream that has stopped making progress and is instead
+ * repeating a handful of short lines ("write. ]" / "做。" / "好。" ...).
+ *
+ * A loop is reported when, inside the trailing window, (a) one line occurs at
+ * least `loopMinRepeat` times AND (b) at least half of all non-empty lines are
+ * duplicates. Real prose — even when it repeats a word or two — keeps a high
+ * distinct-line ratio, so it stays well below that bar.
+ *
+ * @param {string} text accumulated reasoning text
+ * @param {typeof DEFAULTS} cfg resolved configuration
+ * @returns {{totalLines:number, distinctLines:number, repeatedLines:number, topLineCount:number} | null}
+ */
+export function detectRepeat(text, cfg) {
+  const window = text.slice(-cfg.loopWindowChars)
+  const lines = window.split('\n').map((line) => line.trim()).filter(Boolean)
+  if (lines.length < cfg.loopMinLines) return null
+  const counts = new Map()
+  for (const line of lines) counts.set(line, (counts.get(line) || 0) + 1)
+  let topLineCount = 0
+  for (const count of counts.values()) if (count > topLineCount) topLineCount = count
+  const repeatedLines = lines.length - counts.size
+  if (topLineCount < cfg.loopMinRepeat) return null
+  if (repeatedLines / lines.length < 0.5) return null
+  return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount }
+}
 
 function isNonWhitespace(value) {
   return typeof value === 'string' && /\S/.test(value)
@@ -150,7 +189,10 @@ async function* shiftedStream(stream, delta) {
  */
 export async function* guardStream(options, next, cfg, llm) {
   const outermost = !retryBudget.has(options)
-  if (outermost) retryBudget.set(options, cfg.maxRetries)
+  if (outermost) {
+    retryBudget.set(options, cfg.maxRetries)
+    loopBudget.set(options, cfg.maxLoopCuts)
+  }
   const attempt = attemptCount.get(options) ?? 0
   attemptCount.set(options, attempt + 1)
 
@@ -158,6 +200,9 @@ export async function* guardStream(options, next, cfg, llm) {
     const stats = newStats()
     /** @type {any} */
     let finish
+    let reasoningText = ''
+    /** @type {ReturnType<typeof detectRepeat>} */
+    let cut = null
 
     for await (const chunk of next()) {
       if (chunk.type === 'finish') {
@@ -165,7 +210,29 @@ export async function* guardStream(options, next, cfg, llm) {
         continue
       }
       track(stats, chunk)
+      if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') {
+        reasoningText = (reasoningText + chunk.text).slice(-cfg.loopWindowChars * 3)
+      } else if (chunk.type === 'block-end' && chunk.block?.type === 'reasoning'
+        && typeof chunk.block.text === 'string') {
+        reasoningText = chunk.block.text
+      }
+      cut = detectCut(cfg, stats, options, reasoningText)
+      if (cut) break
       yield chunk
+    }
+
+    if (cut) {
+      const left = loopBudget.get(options) ?? 0
+      loopBudget.set(options, left - 1)
+      record(cfg, {
+        event: 'loop-cut',
+        attempt,
+        reasoningChars: stats.reasoningChars,
+        ...cut,
+        ...describeRequest(options),
+      })
+      yield* shiftedStream(llm.stream(options), stats.maxIndex + 1)
+      return
     }
 
     const kind = finish?.reason?.kind
@@ -209,9 +276,26 @@ export async function* guardStream(options, next, cfg, llm) {
   } finally {
     if (outermost) {
       retryBudget.delete(options)
+      loopBudget.delete(options)
       attemptCount.delete(options)
     }
   }
+}
+
+/**
+ * Decide whether the reasoning stream currently running should be cut short.
+ *
+ * Only fires before any visible text or tool call exists (cutting later would
+ * throw away work the user can already see), never when aborted, and only while
+ * loop cuts remain for this request.
+ */
+function detectCut(cfg, stats, options, text) {
+  if (!cfg.loopGuard) return null
+  if (stats.visibleText || stats.toolCall) return null
+  if (options?.signal?.aborted) return null
+  if ((loopBudget.get(options) ?? 0) <= 0) return null
+  if (text.length < cfg.loopMinLines * 2) return null
+  return detectRepeat(text, cfg)
 }
 
 function clampRetries(value) {
@@ -224,6 +308,12 @@ function clampMinChars(value) {
   const parsed = Number(value)
   if (!Number.isFinite(parsed)) return DEFAULTS.minReasoningChars
   return Math.max(0, Math.floor(parsed))
+}
+
+function clampInt(value, fallback, min, max) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(max, Math.max(min, Math.floor(parsed)))
 }
 
 function resolveLogFile(value) {
@@ -247,6 +337,11 @@ export function apply(ctx, config) {
     minReasoningChars: clampMinChars(merged.minReasoningChars),
     logFile: resolveLogFile(merged.logFile),
     testForceEmptyAttempts: Math.max(0, Math.floor(Number(merged.testForceEmptyAttempts) || 0)),
+    loopGuard: merged.loopGuard !== false,
+    loopWindowChars: clampInt(merged.loopWindowChars, DEFAULTS.loopWindowChars, 200, 20000),
+    loopMinLines: clampInt(merged.loopMinLines, DEFAULTS.loopMinLines, 3, 200),
+    loopMinRepeat: clampInt(merged.loopMinRepeat, DEFAULTS.loopMinRepeat, 2, 100),
+    maxLoopCuts: clampInt(merged.maxLoopCuts, DEFAULTS.maxLoopCuts, 0, 3),
   }
   if (!cfg.enabled) return
 
@@ -254,6 +349,8 @@ export function apply(ctx, config) {
     event: 'armed',
     maxRetries: cfg.maxRetries,
     minReasoningChars: cfg.minReasoningChars,
+    loopGuard: cfg.loopGuard,
+    maxLoopCuts: cfg.maxLoopCuts,
     logFile: cfg.logFile || null,
   })
 

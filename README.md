@@ -11,9 +11,10 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 - 挂在 `llm/stream` 上，每次调用结束时统计：有没有非空白 `text-delta` / `text` block、有没有 `tool-call`、reasoning 累计长度。
 - 正常调用：除 `finish` 外的 chunk 全部实时透传，流式体验不变；`finish` 在判定后原样交出。
 - 判定为空：丢弃这次 `finish`，再调用一次 `llm.stream(options)`。cordis 的瀑布流 `next` 是**一次性**的（第二次调用会抛 `next() called multiple times`），所以重发必须走一次新的 `llm/stream` dispatch——它会新建 `next` 并真正再发一次模型请求。
-- 用一个以请求对象为键的 `WeakMap` 记住剩余重发次数，递归深度因此被限制在 `maxRetries` 以内，也避免了自己拦截自己造成无限递归。
+- 用一个以请求对象为键的 `WeakMap` 记住剩余重发次数，递归深度因此被限制在 `maxRetries` 以内，也避免了自己拦截到自己造成无限递归。
 - 重发产生的 chunk 会带索引偏移，避免和上一次的 block 索引撞车。
 - 插件每次加载成功会先往日志写一行 `{"event":"armed",...}`，用来确认它真的挂上了（不用等空回复）。
+- **思考打转**：除了「结束后判空」，插件还在流式过程中盯着 reasoning。如果最近 `loopWindowChars` 个字符里，某一行重复出现 ≥ `loopMinRepeat` 次、且重复行占全部非空行的 ≥ 50%（典型样子是 `write. ]` / `做。` / `好。` / `查。` 来回滚），就判定为打转：**立刻切掉这条流，再用同一条请求重新发起一次**（`{"event":"loop-cut",...}`）。只在还没有可见正文、也没有工具调用时动手，次数由 `maxLoopCuts` 限制。
 
 ## 配置
 
@@ -23,7 +24,21 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `maxRetries` | `2` | 最多补发几次（0–5） |
 | `minReasoningChars` | `32` | reasoning 少于这个长度不算空回复 |
 | `logFile` | `auto` | 每次判定追加一行 JSON；`auto` = `$DSH_HOME/empty-reply-guard.jsonl`，留空则只打控制台 |
+| `loopGuard` | `true` | 思考打转时切流重发 |
+| `loopWindowChars` | `1200` | 判打转时回看的 reasoning 字符数（200–20000） |
+| `loopMinLines` | `8` | 窗口内非空行少于此数不判打转 |
+| `loopMinRepeat` | `5` | 某一行至少重复这么多次才算 |
+| `maxLoopCuts` | `1` | 每次调用最多切几次（0–3） |
 | `testForceEmptyAttempts` | `0` | **仅测试用**：假装前 N 次是空的 |
+
+## 日志事件
+
+| event | 含义 |
+|---|---|
+| `armed` | 插件挂载成功（每次 DSH 启动一条） |
+| `retry` | 判定空回复，重发一次 |
+| `loop-cut` | 判定思考打转，切流并重发 |
+| `reasoning-only-accepted` | 次数用尽仍只有思考（或已中止），按原样接受 |
 
 ## 已知边界
 
@@ -31,3 +46,5 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 - 失败那次尝试的 reasoning 已经实时发出，会保留在同一条消息里（重发成功时消息里可能看到两段思考）。
 - 只处理 `finish.reason.kind === "stop"` 的情况；`error` / `aborted` / `max-tokens` 不重发。
 - 用户主动中止（`options.signal.aborted`）时不重发。
+- 打转判定只看「短行高频重复」这一种形态；纯长段落反复、或每次只改一两个字的循环，命中率会下降。
+- 切流会丢弃这次已经流出的一半思考（它本来就停在那儿了），随后重新发起请求；`maxLoopCuts` 用尽后不再切，交给结束后的空回复判定。
