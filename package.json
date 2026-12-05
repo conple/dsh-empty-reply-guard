@@ -1,6 +1,6 @@
 {
   "name": "dsh-empty-reply-guard",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Retry a DeepSeek Harness model call that finishes with thinking but no visible reply, inside the llm/stream waterfall.",
   "type": "module",
   "main": "index.js",
@@ -34,5 +34,8 @@
     "llm",
     "retry"
   ],
+  "engines": {
+    "dsh": ">=0.2.0-rc.1"
+  },
   "license": "MIT"
 }
