@@ -41,7 +41,15 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `armed` | 插件挂载成功（每次 DSH 启动一条） |
 | `retry` | 判定空回复，重发一次 |
 | `loop-cut` | 判定思考打转，切流并重发 |
+| `recovered` | 重发那次拿到了正文（救回来了）；`via` 说明是靠 `retry` 还是 `loop-cut`，`elapsedMs` 是整条链的耗时 |
 | `reasoning-only-accepted` | 次数用尽仍只有思考（或已中止），按原样接受 |
+
+同一次模型调用的所有事件共享一个 `episode` 编号，所以「一次失败有没有被救回」不用人工配对：
+
+```bash
+grep '"event":"recovered"' ~/.dsh/empty-reply-guard.jsonl | wc -l
+grep '"event":"loop-cut"' ~/.dsh/empty-reply-guard.jsonl | wc -l
+```
 
 ## 已知边界
 

@@ -61,6 +61,12 @@ const retryBudget = new WeakMap()
 const loopBudget = new WeakMap()
 /** Attempts already seen for one in-flight request object. */
 const attemptCount = new WeakMap()
+/** Episode number shared by every attempt of one outermost model call. */
+const episodeId = new WeakMap()
+/** Why the next attempt of this request object was started. */
+const pendingVia = new WeakMap()
+/** Monotonic episode counter; only used to group log lines. */
+let episodeSeq = 0
 
 /**
  * Spot a thinking stream that has stopped making progress and is instead
@@ -195,7 +201,13 @@ export async function* guardStream(options, next, cfg, llm) {
   if (outermost) {
     retryBudget.set(options, cfg.maxRetries)
     loopBudget.set(options, cfg.maxLoopCuts)
+    episodeSeq += 1
+    episodeId.set(options, episodeSeq)
   }
+  const episode = episodeId.get(options)
+  const via = pendingVia.get(options)
+  pendingVia.delete(options)
+  const startedAt = Date.now()
   const attempt = attemptCount.get(options) ?? 0
   attemptCount.set(options, attempt + 1)
 
@@ -229,11 +241,14 @@ export async function* guardStream(options, next, cfg, llm) {
       loopBudget.set(options, left - 1)
       record(cfg, {
         event: 'loop-cut',
+        episode,
+        via,
         attempt,
         reasoningChars: stats.reasoningChars,
         ...cut,
         ...describeRequest(options),
       })
+      pendingVia.set(options, 'loop-cut')
       yield* shiftedStream(llm.stream(options), stats.maxIndex + 1)
       return
     }
@@ -253,9 +268,21 @@ export async function* guardStream(options, next, cfg, llm) {
       if (reasoningOnly) {
         record(cfg, {
           event: 'reasoning-only-accepted',
+          episode,
+          via,
           attempt,
           reasoningChars: stats.reasoningChars,
           finish: kind,
+          ...describeRequest(options),
+        })
+      } else if (via && stats.visibleText && kind === 'stop') {
+        record(cfg, {
+          event: 'recovered',
+          episode,
+          via,
+          attempt,
+          reasoningChars: stats.reasoningChars,
+          elapsedMs: Date.now() - startedAt,
           ...describeRequest(options),
         })
       }
@@ -266,6 +293,8 @@ export async function* guardStream(options, next, cfg, llm) {
     retryBudget.set(options, remaining - 1)
     record(cfg, {
       event: 'retry',
+      episode,
+      via,
       attempt,
       remaining,
       reasoningChars: stats.reasoningChars,
@@ -274,6 +303,7 @@ export async function* guardStream(options, next, cfg, llm) {
       forced,
       ...describeRequest(options),
     })
+    pendingVia.set(options, 'retry')
     const offset = stats.maxIndex + 1
     yield* shiftedStream(llm.stream(options), offset)
   } finally {
@@ -281,6 +311,8 @@ export async function* guardStream(options, next, cfg, llm) {
       retryBudget.delete(options)
       loopBudget.delete(options)
       attemptCount.delete(options)
+      episodeId.delete(options)
+      pendingVia.delete(options)
     }
   }
 }
