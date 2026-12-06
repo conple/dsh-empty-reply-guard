@@ -44,7 +44,7 @@ export const DEFAULTS = Object.freeze({
   /** Visible text injected when every retry still came back empty; empty string disables. */
   fallbackText: '',
   /** Re-issue a cut stream with one extra reminder message so the model knows it was looping. */
-  loopSteer: false,
+  loopSteer: true,
   /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
   loopGuard: true,
   /** How many trailing reasoning characters the repeat detector looks at. */
@@ -446,7 +446,7 @@ export function apply(ctx, config) {
     maxLoopCuts: clampInt(merged.maxLoopCuts, DEFAULTS.maxLoopCuts, 0, 3),
     maxLogBytes: clampInt(merged.maxLogBytes, DEFAULTS.maxLogBytes, 0, 100 * 1024 * 1024),
     fallbackText: typeof merged.fallbackText === 'string' ? merged.fallbackText : DEFAULTS.fallbackText,
-    loopSteer: merged.loopSteer === true,
+    loopSteer: merged.loopSteer === undefined ? DEFAULTS.loopSteer : merged.loopSteer !== false,
   }
   if (!cfg.enabled) return
 
