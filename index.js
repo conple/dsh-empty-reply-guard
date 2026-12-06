@@ -43,6 +43,8 @@ export const DEFAULTS = Object.freeze({
   maxLogBytes: 2 * 1024 * 1024,
   /** Visible text injected when every retry still came back empty; empty string disables. */
   fallbackText: '',
+  /** Re-issue a cut stream with one extra reminder message so the model knows it was looping. */
+  loopSteer: false,
   /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
   loopGuard: true,
   /** How many trailing reasoning characters the repeat detector looks at. */
@@ -93,11 +95,17 @@ export function detectRepeat(text, cfg) {
   const counts = new Map()
   for (const line of lines) counts.set(line, (counts.get(line) || 0) + 1)
   let topLineCount = 0
-  for (const count of counts.values()) if (count > topLineCount) topLineCount = count
+  let topLine = ''
+  for (const [line, count] of counts) {
+    if (count > topLineCount) {
+      topLineCount = count
+      topLine = line
+    }
+  }
   const repeatedLines = lines.length - counts.size
   if (topLineCount < cfg.loopMinRepeat) return null
   if (repeatedLines / lines.length < cfg.loopRepeatRatio) return null
-  return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount }
+  return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount, topLine: topLine.slice(0, 60) }
 }
 
 function isNonWhitespace(value) {
@@ -250,6 +258,14 @@ export async function* guardStream(options, next, cfg, llm) {
     if (cut) {
       const left = loopBudget.get(options) ?? 0
       loopBudget.set(options, left - 1)
+      const steered = cfg.loopSteer ? buildSteer(options, cut) : null
+      const target = steered ? steered.options : options
+      if (steered) {
+        attemptCount.set(target, attempt + 1)
+        retryBudget.set(target, retryBudget.get(options) ?? 0)
+        loopBudget.set(target, loopBudget.get(options) ?? 0)
+        episodeId.set(target, episode)
+      }
       record(cfg, {
         event: 'loop-cut',
         episode,
@@ -257,10 +273,11 @@ export async function* guardStream(options, next, cfg, llm) {
         attempt,
         reasoningChars: stats.reasoningChars,
         ...cut,
+        steer: Boolean(steered),
         ...describeRequest(options),
       })
-      pendingVia.set(options, 'loop-cut')
-      yield* shiftedStream(llm.stream(options), stats.maxIndex + 1)
+      pendingVia.set(target, 'loop-cut')
+      yield* shiftedStream(llm.stream(target), stats.maxIndex + 1)
       return
     }
 
@@ -344,6 +361,23 @@ export async function* guardStream(options, next, cfg, llm) {
 }
 
 /**
+ * Build a copy of the request with one extra user message telling the model what
+ * it was repeating. Returns null when the request carries no message array (then
+ * the caller re-issues the original request unchanged).
+ */
+function buildSteer(options, cut) {
+  const messages = options?.messages
+  if (!Array.isArray(messages)) return null
+  const quoted = cut.topLine ? `「${cut.topLine}」` : '同几行内容'
+  const text = `（系统提示）你刚才的思考在原地重复：${quoted} 反复出现。`
+    + '不要重写这段，接着你没想完的地方往下继续；如果已经想清楚，就直接写正文。'
+  return {
+    options: { ...options, messages: [...messages, { role: 'user', content: [{ type: 'text', text }] }] },
+    text,
+  }
+}
+
+/**
  * Decide whether the reasoning stream currently running should be cut short.
  *
  * Only fires before any visible text or tool call exists (cutting later would
@@ -412,6 +446,7 @@ export function apply(ctx, config) {
     maxLoopCuts: clampInt(merged.maxLoopCuts, DEFAULTS.maxLoopCuts, 0, 3),
     maxLogBytes: clampInt(merged.maxLogBytes, DEFAULTS.maxLogBytes, 0, 100 * 1024 * 1024),
     fallbackText: typeof merged.fallbackText === 'string' ? merged.fallbackText : DEFAULTS.fallbackText,
+    loopSteer: merged.loopSteer === true,
   }
   if (!cfg.enabled) return
 
@@ -422,6 +457,7 @@ export function apply(ctx, config) {
     loopGuard: cfg.loopGuard,
     loopRepeatRatio: cfg.loopRepeatRatio,
     maxLoopCuts: cfg.maxLoopCuts,
+    loopSteer: cfg.loopSteer,
     fallback: cfg.fallbackText ? 'on' : 'off',
     logFile: cfg.logFile || null,
   })
