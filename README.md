@@ -26,6 +26,8 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `maxRetries` | `2` | 最多补发几次（0–5） |
 | `minReasoningChars` | `32` | reasoning 少于这个长度不算空回复 |
 | `logFile` | `auto` | 每次判定追加一行 JSON；`auto` = `$DSH_HOME/empty-reply-guard.jsonl`，留空则只打控制台 |
+| `maxLogBytes` | `2097152` | 日志超过这个字节数就转存成 `<logFile>.1`（只留一代）；`0` 关闭轮转 |
+| `fallbackText` | 空 | 重试用尽仍空时注入的可见文本（中性文案，例如「（这次没有生成正文，可以再问一次。）」）；留空则不注入 |
 | `loopGuard` | `true` | 思考打转时切流重发 |
 | `loopWindowChars` | `1200` | 判打转时回看的 reasoning 字符数（200–20000） |
 | `loopMinLines` | `8` | 窗口内非空行少于此数不判打转 |
@@ -43,6 +45,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `loop-cut` | 判定思考打转，切流并重发 |
 | `recovered` | 重发那次拿到了正文（救回来了）；`via` 说明是靠 `retry` 还是 `loop-cut`，`elapsedMs` 是整条链的耗时 |
 | `reasoning-only-accepted` | 次数用尽仍只有思考（或已中止），按原样接受 |
+| `fallback-injected` | 接受的同时按 `fallbackText` 补了一句可见文本（这时看到的那句话是插件写的，不是模型写的） |
 
 同一次模型调用的所有事件共享一个 `episode` 编号，所以「一次失败有没有被救回」不用人工配对：
 
@@ -50,6 +53,8 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 grep '"event":"recovered"' ~/.dsh/empty-reply-guard.jsonl | wc -l
 grep '"event":"loop-cut"' ~/.dsh/empty-reply-guard.jsonl | wc -l
 ```
+
+> 调灵敏度的经验：`loopMinRepeat` 是**主闸门**，`loopRepeatRatio` 一般不起决定作用。2026-12-06 手机端 37 次真实打转，触发时 `topLineCount` 全部恰好等于 5——也就是说都是「某一行第 5 次出现」那一下触发的。想更早拦就降 `loopMinRepeat`，想更保守就加它。
 
 ## 已知边界
 

@@ -23,7 +23,7 @@
  * them into the failed attempt's reasoning block.
  */
 
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -39,6 +39,10 @@ export const DEFAULTS = Object.freeze({
   minReasoningChars: 32,
   /** Append one JSON line per decision to this file when non-empty; `auto` = $DSH_HOME/empty-reply-guard.jsonl. */
   logFile: 'auto',
+  /** Rotate the log to `<file>.1` once it grows past this many bytes; 0 disables rotation. */
+  maxLogBytes: 2 * 1024 * 1024,
+  /** Visible text injected when every retry still came back empty; empty string disables. */
+  fallbackText: '',
   /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
   loopGuard: true,
   /** How many trailing reasoning characters the repeat detector looks at. */
@@ -123,6 +127,13 @@ function record(cfg, event) {
   }
   if (cfg.logFile) {
     try {
+      if (cfg.maxLogBytes > 0) {
+        try {
+          if (statSync(cfg.logFile).size > cfg.maxLogBytes) renameSync(cfg.logFile, cfg.logFile + '.1')
+        } catch {
+          // Missing file or a rename race is fine: keep appending.
+        }
+      }
       appendFileSync(cfg.logFile, line + '\n')
     } catch {
       // Best-effort diagnostics only.
@@ -275,6 +286,21 @@ export async function* guardStream(options, next, cfg, llm) {
           finish: kind,
           ...describeRequest(options),
         })
+        if (cfg.fallbackText && kind === 'stop'
+          && !stats.toolCall && !options?.signal?.aborted) {
+          const index = stats.maxIndex + 1
+          record(cfg, {
+            event: 'fallback-injected',
+            episode,
+            via,
+            attempt,
+            chars: cfg.fallbackText.length,
+            ...describeRequest(options),
+          })
+          yield { type: 'block-start', index, blockType: 'text' }
+          yield { type: 'text-delta', index, text: cfg.fallbackText }
+          yield { type: 'block-end', index, block: { type: 'text', text: cfg.fallbackText } }
+        }
       } else if (via && stats.visibleText && kind === 'stop') {
         record(cfg, {
           event: 'recovered',
@@ -384,6 +410,8 @@ export function apply(ctx, config) {
     loopMinRepeat: clampInt(merged.loopMinRepeat, DEFAULTS.loopMinRepeat, 2, 100),
     loopRepeatRatio: clampRatio(merged.loopRepeatRatio, DEFAULTS.loopRepeatRatio),
     maxLoopCuts: clampInt(merged.maxLoopCuts, DEFAULTS.maxLoopCuts, 0, 3),
+    maxLogBytes: clampInt(merged.maxLogBytes, DEFAULTS.maxLogBytes, 0, 100 * 1024 * 1024),
+    fallbackText: typeof merged.fallbackText === 'string' ? merged.fallbackText : DEFAULTS.fallbackText,
   }
   if (!cfg.enabled) return
 
@@ -394,6 +422,7 @@ export function apply(ctx, config) {
     loopGuard: cfg.loopGuard,
     loopRepeatRatio: cfg.loopRepeatRatio,
     maxLoopCuts: cfg.maxLoopCuts,
+    fallback: cfg.fallbackText ? 'on' : 'off',
     logFile: cfg.logFile || null,
   })
 
