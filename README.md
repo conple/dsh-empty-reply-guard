@@ -35,6 +35,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `loopRepeatRatio` | `0.1` | 重复行占窗口内非空行的最低比例（0.01–1；`0.1` = 10%） |
 | `maxLoopCuts` | `1` | 每次调用最多切几次（0–3） |
 | `loopSteer` | `true` | 切流后重发时，在请求末尾追加一条提示，把重复的那行告诉模型（作用于该次请求的副本；原请求不改）。设成 `false` 回到「原样重发」 |
+| `dirtyTextDetect` | `true` | 只观测：回复正文里若出现残留的思考标记（`Good.`、`end.`、`输出。` 这类短元话语），记一条 `dirty-text`；**不改输出、不重发** |
 | `testForceEmptyAttempts` | `0` | **仅测试用**：假装前 N 次是空的 |
 
 ## 日志事件
@@ -47,6 +48,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `recovered` | 重发那次拿到了正文（救回来了）；`via` 说明是靠 `retry` 还是 `loop-cut`，`elapsedMs` 是整条链的耗时 |
 | `reasoning-only-accepted` | 次数用尽仍只有思考（或已中止），按原样接受 |
 | `fallback-injected` | 接受的同时按 `fallbackText` 补了一句可见文本（这时看到的那句话是插件写的，不是模型写的） |
+| `dirty-text` | 正文里发现了残留的思考标记（`markers` 列出命中的几行，`preview` 是正文前 80 字）。**只记录，不改输出、不重发** |
 
 同一次模型调用的所有事件共享一个 `episode` 编号，所以「一次失败有没有被救回」不用人工配对：
 
@@ -65,4 +67,6 @@ grep '"event":"loop-cut"' ~/.dsh/empty-reply-guard.jsonl | wc -l
 - 用户主动中止（`options.signal.aborted`）时不重发。
 - 打转判定只看「短行高频重复」这一种形态；纯长段落反复、或每次只改一两个字的循环，命中率会下降。
 - 切流会丢弃这次已经流出的一半思考（它本来就停在那儿了），随后重新发起请求；`maxLoopCuts` 用尽后不再切，交给结束后的空回复判定。
+- 打转判定只数**含字母/数字/汉字**的行；纯标点、括号、代码块符号（`}`、`});`、` ``` `）会被忽略——JSON/代码写多了不算卡住。
+- `dirty-text` 只是旁听：它不改输出、不触发重发，也不占用 `maxRetries` / `maxLoopCuts` 的预算。思考漏进正文这件事，插件只能记账，救不回来。
 - 开启 `loopSteer` 时，那条提示只加进**本次重发的请求副本**，原请求不受影响；但有的模型会先解释一句「我没有重复」再继续，这一句也算输出，未必划算——所以默认开着（多回一句的代价很小）；想和「原样重发」对比就把 `loopSteer` 设成 `false`，两种模式靠 `loop-cut` 事件里的 `steer` 字段区分。

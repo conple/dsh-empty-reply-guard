@@ -45,6 +45,8 @@ export const DEFAULTS = Object.freeze({
   fallbackText: '',
   /** Re-issue a cut stream with one extra reminder message so the model knows it was looping. */
   loopSteer: true,
+  /** Record (never modify) a reply whose visible text carries leftover thinking markers. */
+  dirtyTextDetect: true,
   /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
   loopGuard: true,
   /** How many trailing reasoning characters the repeat detector looks at. */
@@ -91,6 +93,8 @@ let episodeSeq = 0
 export function detectRepeat(text, cfg) {
   const window = text.slice(-cfg.loopWindowChars)
   const lines = window.split('\n').map((line) => line.trim()).filter(Boolean)
+    // A line made only of punctuation/braces (code, JSON, tables) is not a stuck thought.
+    .filter((line) => /[\p{L}\p{N}]/u.test(line))
   if (lines.length < cfg.loopMinLines) return null
   const counts = new Map()
   for (const line of lines) counts.set(line, (counts.get(line) || 0) + 1)
@@ -106,6 +110,30 @@ export function detectRepeat(text, cfg) {
   if (topLineCount < cfg.loopMinRepeat) return null
   if (repeatedLines / lines.length < cfg.loopRepeatRatio) return null
   return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount, topLine: topLine.slice(0, 60) }
+}
+
+const DIRTY_ASCII = /^(good|ok|okay|done|end|short|output)\.?$/i
+const DIRTY_ZH = /^(end|输出|定稿|写完了|完成|开始输出|结束|正文)[。.!]?$/i
+
+/**
+ * Look for leftover thinking markers in visible text.
+ *
+ * Deliberately narrow: only short standalone meta lines ("Good.", "end.", "输出。")
+ * count. Ordinary "好。"/"嗯。" in roleplay must never match, and long prose is
+ * ignored entirely. Returns up to three matched lines; observation only.
+ */
+export function detectDirtyText(text) {
+  if (typeof text !== 'string' || text.length === 0) return []
+  const hits = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line.length === 0 || line.length > 24) continue
+    if (DIRTY_ASCII.test(line) || DIRTY_ZH.test(line) || /end\./i.test(line)) {
+      hits.push(line.slice(0, 40))
+      if (hits.length >= 3) break
+    }
+  }
+  return hits
 }
 
 function isNonWhitespace(value) {
@@ -155,6 +183,8 @@ function newStats() {
     toolCall: false,
     reasoningChars: 0,
     maxIndex: -1,
+    text: '',
+    textChars: 0,
   }
 }
 
@@ -162,6 +192,10 @@ function track(stats, chunk) {
   switch (chunk.type) {
     case 'text-delta':
       if (isNonWhitespace(chunk.text)) stats.visibleText = true
+      if (typeof chunk.text === 'string' && chunk.text.length > 0) {
+        stats.textChars += chunk.text.length
+        stats.text = (stats.text + chunk.text).slice(-4000)
+      }
       break
     case 'reasoning-delta':
       if (typeof chunk.text === 'string' && chunk.text.length > 0) {
@@ -176,8 +210,11 @@ function track(stats, chunk) {
       break
     case 'block-end': {
       const block = chunk.block
-      if (block?.type === 'text' && isNonWhitespace(block.text)) stats.visibleText = true
-      else if (block?.type === 'reasoning' && typeof block.text === 'string') {
+      if (block?.type === 'text' && isNonWhitespace(block.text)) {
+        stats.visibleText = true
+        stats.text = block.text
+        stats.textChars = block.text.length
+      } else if (block?.type === 'reasoning' && typeof block.text === 'string') {
         stats.reasoningChars = Math.max(stats.reasoningChars, block.text.length)
       } else if (block?.type === 'tool-call') stats.toolCall = true
       break
@@ -329,6 +366,21 @@ export async function* guardStream(options, next, cfg, llm) {
           ...describeRequest(options),
         })
       }
+      if (finish && stats.visibleText && cfg.dirtyTextDetect) {
+        const markers = detectDirtyText(stats.text)
+        if (markers.length > 0) {
+          record(cfg, {
+            event: 'dirty-text',
+            episode,
+            via,
+            attempt,
+            markers,
+            textChars: stats.textChars,
+            preview: stats.text.slice(0, 80),
+            ...describeRequest(options),
+          })
+        }
+      }
       if (finish) yield finish
       return
     }
@@ -447,6 +499,7 @@ export function apply(ctx, config) {
     maxLogBytes: clampInt(merged.maxLogBytes, DEFAULTS.maxLogBytes, 0, 100 * 1024 * 1024),
     fallbackText: typeof merged.fallbackText === 'string' ? merged.fallbackText : DEFAULTS.fallbackText,
     loopSteer: merged.loopSteer === undefined ? DEFAULTS.loopSteer : merged.loopSteer !== false,
+    dirtyTextDetect: merged.dirtyTextDetect === undefined ? DEFAULTS.dirtyTextDetect : merged.dirtyTextDetect !== false,
   }
   if (!cfg.enabled) return
 
@@ -458,6 +511,7 @@ export function apply(ctx, config) {
     loopRepeatRatio: cfg.loopRepeatRatio,
     maxLoopCuts: cfg.maxLoopCuts,
     loopSteer: cfg.loopSteer,
+    dirtyTextDetect: cfg.dirtyTextDetect,
     fallback: cfg.fallbackText ? 'on' : 'off',
     logFile: cfg.logFile || null,
   })
