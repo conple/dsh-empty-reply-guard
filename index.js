@@ -47,6 +47,10 @@ export const DEFAULTS = Object.freeze({
   loopSteer: true,
   /** Record (never modify) a reply whose visible text carries leftover thinking markers. */
   dirtyTextDetect: true,
+  /** Marker suffixes stripped from the END of visible text before it reaches the UI; empty list disables. */
+  stripTailMarkers: ['end.'],
+  /** Characters held back while streaming so a trailing marker can still be removed. */
+  stripHoldbackChars: 16,
   /** Cut a thinking stream that keeps repeating itself and re-issue the request. */
   loopGuard: true,
   /** How many trailing reasoning characters the repeat detector looks at. */
@@ -256,6 +260,64 @@ async function* shiftedStream(stream, delta) {
  * @param {typeof DEFAULTS} cfg resolved configuration.
  * @param {{ stream: (options: object) => AsyncIterable<any> }} llm the LLM service.
  */
+/**
+ * Hold back the last few visible characters so a trailing thinking marker
+ * ("end." at the end of a reply) can be dropped before it reaches the UI.
+ * One state per text block index; only text-delta / block-end(text) are touched.
+ */
+function createTailStripper(cfg) {
+  const markers = cfg.stripTailMarkers
+  if (!markers.length) return null
+  const holdback = Math.max(cfg.stripHoldbackChars, ...markers.map((m) => m.length)) + 2
+  const pending = new Map()
+  const emitted = new Map()
+  const strip = (text) => {
+    const trimmed = text.replace(/\s+$/u, '')
+    for (const marker of markers) {
+      if (trimmed.endsWith(marker)) return trimmed.slice(0, -marker.length).replace(/\s+$/u, '')
+    }
+    return text
+  }
+  return {
+    push(chunk) {
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+        const index = chunk.index
+        const all = (pending.get(index) ?? '') + chunk.text
+        const keep = all.slice(-holdback)
+        const send = all.slice(0, Math.max(0, all.length - holdback))
+        pending.set(index, keep)
+        if (send.length === 0) return []
+        emitted.set(index, (emitted.get(index) ?? 0) + send.length)
+        return [{ type: 'text-delta', index, text: send }]
+      }
+      if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') {
+        const index = chunk.index
+        const final = strip(chunk.block.text)
+        const already = emitted.get(index) ?? 0
+        if (final.length < already) return [chunk]
+        const outs = []
+        const rest = final.slice(already)
+        if (rest.length > 0) outs.push({ type: 'text-delta', index, text: rest })
+        outs.push({ ...chunk, block: { ...chunk.block, text: final } })
+        pending.delete(index)
+        emitted.delete(index)
+        return outs
+      }
+      return [chunk]
+    },
+    flush() {
+      const outs = []
+      for (const [index, text] of pending) {
+        const rest = strip(text)
+        if (rest.length > 0) outs.push({ type: 'text-delta', index, text: rest })
+      }
+      pending.clear()
+      emitted.clear()
+      return outs
+    },
+  }
+}
+
 export async function* guardStream(options, next, cfg, llm) {
   const outermost = !retryBudget.has(options)
   if (outermost) {
@@ -278,6 +340,7 @@ export async function* guardStream(options, next, cfg, llm) {
     let reasoningText = ''
     /** @type {ReturnType<typeof detectRepeat>} */
     let cut = null
+    const stripper = createTailStripper(cfg)
 
     for await (const chunk of next()) {
       if (chunk.type === 'finish') {
@@ -293,7 +356,11 @@ export async function* guardStream(options, next, cfg, llm) {
       }
       cut = detectCut(cfg, stats, options, reasoningText)
       if (cut) break
-      yield chunk
+      if (stripper) {
+        for (const out of stripper.push(chunk)) yield out
+      } else {
+        yield chunk
+      }
     }
 
     if (cut) {
@@ -317,6 +384,7 @@ export async function* guardStream(options, next, cfg, llm) {
         steer: Boolean(steered),
         ...describeRequest(options),
       })
+      if (stripper) for (const out of stripper.flush()) yield out
       pendingVia.set(target, 'loop-cut')
       yield* shiftedStream(llm.stream(target), stats.maxIndex + 1)
       return
@@ -385,6 +453,7 @@ export async function* guardStream(options, next, cfg, llm) {
           })
         }
       }
+      if (stripper) for (const out of stripper.flush()) yield out
       if (finish) yield finish
       return
     }
@@ -402,6 +471,7 @@ export async function* guardStream(options, next, cfg, llm) {
       forced,
       ...describeRequest(options),
     })
+    if (stripper) for (const out of stripper.flush()) yield out
     pendingVia.set(options, 'retry')
     const offset = stats.maxIndex + 1
     yield* shiftedStream(llm.stream(options), offset)
@@ -504,6 +574,10 @@ export function apply(ctx, config) {
     fallbackText: typeof merged.fallbackText === 'string' ? merged.fallbackText : DEFAULTS.fallbackText,
     loopSteer: merged.loopSteer === undefined ? DEFAULTS.loopSteer : merged.loopSteer !== false,
     dirtyTextDetect: merged.dirtyTextDetect === undefined ? DEFAULTS.dirtyTextDetect : merged.dirtyTextDetect !== false,
+    stripTailMarkers: Array.isArray(merged.stripTailMarkers)
+      ? merged.stripTailMarkers.filter((m) => typeof m === 'string' && m.length > 0).slice(0, 5)
+      : DEFAULTS.stripTailMarkers,
+    stripHoldbackChars: clampInt(merged.stripHoldbackChars, DEFAULTS.stripHoldbackChars, 0, 64),
   }
   if (!cfg.enabled) return
 
@@ -516,6 +590,7 @@ export function apply(ctx, config) {
     maxLoopCuts: cfg.maxLoopCuts,
     loopSteer: cfg.loopSteer,
     dirtyTextDetect: cfg.dirtyTextDetect,
+    stripTailMarkers: cfg.stripTailMarkers,
     fallback: cfg.fallbackText ? 'on' : 'off',
     logFile: cfg.logFile || null,
   })
