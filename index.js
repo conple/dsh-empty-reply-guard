@@ -112,23 +112,27 @@ export function detectRepeat(text, cfg) {
   return { totalLines: lines.length, distinctLines: counts.size, repeatedLines, topLineCount, topLine: topLine.slice(0, 60) }
 }
 
-const DIRTY_ASCII = /^(good|ok|okay|done|end|short|output)\.?$/i
-const DIRTY_ZH = /^(end|输出|定稿|写完了|完成|开始输出|结束|正文)[。.!]?$/i
+const DIRTY_ASCII = /^(good|ok|okay|done|short|output)\.?$/i
+const DIRTY_ZH = /^(输出|定稿|写完了|完成|开始输出|结束|正文)[。.!]?$/i
 
 /**
  * Look for leftover thinking markers in visible text.
  *
- * Deliberately narrow: only short standalone meta lines ("Good.", "end.", "输出。")
- * count. Ordinary "好。"/"嗯。" in roleplay must never match, and long prose is
- * ignored entirely. Returns up to three matched lines; observation only.
+ * Deliberately narrow: a line only counts when it IS a bare marker ("Good.",
+ * "输出。") or ENDS with "end." — the model appends "end." at the tail of a
+ * reply. Lines that merely mention the marker ("`end.` 不是循环残留") are
+ * ignored, and so are ordinary "好。"/"嗯。" lines common in roleplay.
+ * Returns up to three matched lines; observation only.
  */
 export function detectDirtyText(text) {
   if (typeof text !== 'string' || text.length === 0) return []
   const hits = []
   for (const raw of text.split('\n')) {
     const line = raw.trim()
-    if (line.length === 0 || line.length > 24) continue
-    if (DIRTY_ASCII.test(line) || DIRTY_ZH.test(line) || /end\./i.test(line)) {
+    if (line.length === 0 || line.length > 40) continue
+    if (line.includes('`') || line.includes('|') || line.includes('**')) continue
+    const endsWithMarker = /end\.$/i.test(line)
+    if (endsWithMarker || DIRTY_ASCII.test(line) || DIRTY_ZH.test(line)) {
       hits.push(line.slice(0, 40))
       if (hits.length >= 3) break
     }

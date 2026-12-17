@@ -35,7 +35,7 @@ DSH 自带的 `EMPTY_RESPONSE` 分类只覆盖「一个 content block 都没有�
 | `loopRepeatRatio` | `0.1` | 重复行占窗口内非空行的最低比例（0.01–1；`0.1` = 10%） |
 | `maxLoopCuts` | `1` | 每次调用最多切几次（0–3） |
 | `loopSteer` | `true` | 切流后重发时，在请求末尾追加一条提示，把重复的那行告诉模型（作用于该次请求的副本；原请求不改）。设成 `false` 回到「原样重发」 |
-| `dirtyTextDetect` | `true` | 只观测：回复正文里若出现残留的思考标记（`Good.`、`end.`、`输出。` 这类短元话语），记一条 `dirty-text`；**不改输出、不重发** |
+| `dirtyTextDetect` | `true` | 只观测：回复正文里若有一行**整行就是**残留标记（`Good.`、`输出。` 这类），或**以 `end.` 结尾**，记一条 `dirty-text`；只是提到标记的句子（带反引号/表格/加粗）不算。**不改输出、不重发** |
 | `testForceEmptyAttempts` | `0` | **仅测试用**：假装前 N 次是空的 |
 
 ## 日志事件
